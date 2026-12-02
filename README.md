@@ -2,7 +2,7 @@
 
 A production-ready blockchain event listener for Element Pay smart contracts across multiple chains.
 
-## 🚀 Features
+## Features
 
 - **Multi-chain support**: Base, Lisk, Scroll, Arbitrum
 - **Automatic backfill**: Never miss events during disconnections
