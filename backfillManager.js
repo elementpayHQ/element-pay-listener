@@ -10,6 +10,7 @@ class BackfillManager {
     this.blockStorage = new BlockStorage(chainName);
     this.chainName = chainName;
     this.lastSeenBlock = null; // Keep track of last seen block in memory
+    this.busy = false; // one backfill at a time; later blocks are picked up by the next one
   }
 
   /**
@@ -27,6 +28,16 @@ class BackfillManager {
    * @param {Object} eventHandlers - Object containing event handler functions
    */
   async handleNewBlock(currentBlock, eventHandlers) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await this._advance(currentBlock, eventHandlers);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async _advance(currentBlock, eventHandlers) {
     // Check if we need to backfill using in-memory lastSeenBlock
     if (this.lastSeenBlock && currentBlock > this.lastSeenBlock) {
       const fromBlock = this.lastSeenBlock + 1;
@@ -34,7 +45,8 @@ class BackfillManager {
       
       // Only backfill if there's actually a gap (more than 1 block difference)
       if (this.blockStorage.isValidBlockRange(fromBlock, toBlock) && fromBlock < toBlock) {
-        await this.performBackfill(fromBlock, toBlock, eventHandlers);
+        // Keep the cursor where it was when anything in the range was not delivered.
+        if (!(await this.performBackfill(fromBlock, toBlock, eventHandlers))) return;
       }
       // No backfill needed for consecutive blocks - this is normal operation
     }
@@ -52,31 +64,34 @@ class BackfillManager {
    */
   async performBackfill(fromBlock, toBlock, eventHandlers) {
     console.log(`🔍 Backfilling events from block ${fromBlock} to ${toBlock} for ${this.chainName}`);
+    let delivered = true;
     
     try {
       // Backfill OrderCreated events
       if (eventHandlers.handleOrderCreated) {
         const createdEvents = await this.contract.queryFilter("OrderCreated", fromBlock, toBlock);
         console.log(`Found ${createdEvents.length} OrderCreated events during backfill`);
-        createdEvents.forEach(event => eventHandlers.handleOrderCreated(event));
+        for (const event of createdEvents) delivered = (await eventHandlers.handleOrderCreated(event)) && delivered;
       }
 
       // Backfill OrderSettled events
       if (eventHandlers.handleOrderSettled) {
         const settledEvents = await this.contract.queryFilter("OrderSettled", fromBlock, toBlock);
         console.log(`Found ${settledEvents.length} OrderSettled events during backfill`);
-        settledEvents.forEach(event => eventHandlers.handleOrderSettled(event));
+        for (const event of settledEvents) delivered = (await eventHandlers.handleOrderSettled(event)) && delivered;
       }
 
       // Backfill OrderRefunded events
       if (eventHandlers.handleOrderRefunded) {
         const refundedEvents = await this.contract.queryFilter("OrderRefunded", fromBlock, toBlock);
         console.log(`Found ${refundedEvents.length} OrderRefunded events during backfill`);
-        refundedEvents.forEach(event => eventHandlers.handleOrderRefunded(event));
+        for (const event of refundedEvents) delivered = (await eventHandlers.handleOrderRefunded(event)) && delivered;
       }
     } catch (err) {
       console.error(`Error during backfill for ${this.chainName}:`, err.message);
+      return false;
     }
+    return delivered;
   }
 
   /**
